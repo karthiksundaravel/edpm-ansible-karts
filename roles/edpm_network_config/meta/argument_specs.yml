@@ -108,9 +108,11 @@ argument_specs:
       edpm_network_config_template:
         type: str
         description: >
-          Nmstate desired-state YAML (phase 2). With edpm_network_config_tool=nmstate, applied after
-          edpm_network_config_nmstate_sriov_pf_template when that is set. For os-net-config, the os-net-config
-          network config template.
+          Nmstate desired-state YAML. With edpm_network_config_tool=nmstate, ethernet
+          interfaces that set ethernet.sr-iov.total-vfs (or a vfs list) get a derived
+          phase-1 apply (PF + total-vfs only, wait for sriov_numvfs), then this full
+          document is applied as phase 2. For os-net-config, the os-net-config network
+          config template.
         default: ""
       edpm_network_config_nmstate_device_map_file:
         type: str
@@ -124,16 +126,11 @@ argument_specs:
           as a fallback by driver_bind when the netdev is no longer present (nmstate tool
           path only).
         default: /var/lib/edpm-config/nmstate_device_map.yaml
-      edpm_network_config_nmstate_sriov_pf_template:
-        type: str
-        description: >
-          Nmstate desired-state YAML phase 1 (SR-IOV VF creation on PF). Set ethernet.sr-iov.total-vfs
-          only; do not include per-VF vfs settings here. Optional; when non-empty, applied before
-          edpm_network_config_template on the nmstate tool path.
-        default: ""
       edpm_network_config_nmstate_sriov_vf_wait:
         type: bool
-        description: After phase 1, wait until sysfs sriov_numvfs matches total-vfs in the SR-IOV template.
+        description: >
+          Operator-tunable. After derived phase 1, wait until sysfs sriov_numvfs
+          matches total-vfs from ethernet.sr-iov in edpm_network_config_template.
         default: true
       edpm_network_config_nmstate_sriov_vf_wait_timeout:
         type: int

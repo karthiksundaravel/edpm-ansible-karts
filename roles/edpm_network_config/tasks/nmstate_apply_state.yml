@@ -1,8 +1,9 @@
 ---
 # Apply one nmstate desired-state document via linux_system_roles.network.
-# Caller sets edpm_nmstate_apply_template (YAML string) and edpm_nmstate_apply_phase (label for logs).
+# Caller sets edpm_nmstate_apply_phase (label for logs) and either
+# edpm_nmstate_apply_template (YAML string) or edpm_nmstate_apply_state (parsed dict).
 # Caller may set edpm_nmstate_apply_interface_mapping (dict of nicN -> real name) to substitute
-# NIC aliases before applying.
+# NIC aliases when rendering from a template.
 #
 # Caller may set edpm_nmstate_apply_skip_role_setup: true to skip the rest of the
 # system-roles network role (package installs for NetworkManager/nmstate/
@@ -13,6 +14,11 @@
 # known-good; nmstate_tool.yml sets this for the second phase in a two-step SR-IOV apply.
 # Collection prefix matches include_role below (EDPM_SYSTEMROLES, default fedora.linux_system_roles).
 
+- name: Use caller-provided network_state - {{ edpm_nmstate_apply_phase }}
+  ansible.builtin.set_fact:
+    network_state: "{{ edpm_nmstate_apply_state }}"
+  when: edpm_nmstate_apply_state is defined
+
 - name: Render network_state variable (NIC aliases only under nmstate iface keys) - {{ edpm_nmstate_apply_phase }}
   ansible.builtin.set_fact:
     network_state: >-
@@ -21,6 +27,7 @@
         | osp.edpm.edpm_safe_from_yaml
         | osp.edpm.edpm_substitute_nic_aliases(edpm_nmstate_apply_interface_mapping | default({}))
       }}
+  when: edpm_nmstate_apply_state is not defined
 
 # Always show the resolved desired state (aliases already substituted) for every
 # phase, including SR-IOV phase 1 which goes through the full system-roles path.

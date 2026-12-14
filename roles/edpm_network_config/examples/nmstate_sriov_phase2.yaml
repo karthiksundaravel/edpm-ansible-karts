@@ -1,5 +1,7 @@
 ---
-# Phase 2: per-VF settings, bond, and L3 (after phase 1 created VFs).
+# Full nmstate template: per-VF settings, bond, and L3.
+# The role derives phase 1 (PF + total-vfs only) from ethernet.sr-iov here,
+# waits for VFs, then applies this document.
 #
 # Use with edpm_network_config_template (nmstate tool path).
 # VF ports may use sriov:<pf>:<vf_id> or kernel names (e.g. eno12399np0v0).

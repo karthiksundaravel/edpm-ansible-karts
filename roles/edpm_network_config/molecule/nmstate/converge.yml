@@ -50,27 +50,16 @@
   roles:
     - role: osp.edpm.edpm_network_config
 
-# Podman has no SR-IOV hardware: phase 1 uses a second dummy without ethernet.sr-iov
-# and VF wait is off so nmstate apply is not blocked. This still exercises phase 1
-# apply, role-setup skip on phase 2, and nmstate.returncode. VF wait polling and
-# timeout are covered in the fake-sysfs play below.
-- name: Converge (two-step nmstate apply / skip role setup)
+# Podman has no SR-IOV hardware, so this play does not set ethernet.sr-iov
+# (phase 1 is skipped). It re-applies with update true to add dummy1 and
+# refresh nmstate.returncode. VF wait polling and timeout are covered in
+# the fake-sysfs play below.
+- name: Converge (second nmstate apply with update)
   hosts: all
   gather_facts: false
   vars:
     edpm_network_config_tool: nmstate
     edpm_network_config_update: true
-    edpm_network_config_nmstate_sriov_vf_wait: false
-    edpm_network_config_nmstate_sriov_pf_template: |
-      ---
-      interfaces:
-        - name: dummy1
-          type: dummy
-          state: up
-          ipv4:
-            enabled: false
-          ipv6:
-            enabled: false
     edpm_network_config_template: |
       ---
       interfaces:
@@ -106,7 +95,7 @@
     edpm_molecule_sriov_sysfs: /tmp/edpm-molecule-sysfs/class/net
     edpm_molecule_sriov_numvfs: "{{ edpm_molecule_sriov_sysfs }}/testpf0/device/sriov_numvfs"
   tasks:
-    # Use set_fact (not play vars): the two-step play above may have left
+    # Use set_fact (not play vars): a prior play may have left
     # edpm_nmstate_sriov_phase_state as a host fact, which outranks play vars.
     - name: Point VF wait at fake sysfs and non-empty PF wait list
       ansible.builtin.set_fact:
@@ -184,7 +173,7 @@
               Expected nmstate_wait_sriov_vfs.yml to time out; got
               {{ ansible_failed_result.msg | default(ansible_failed_result) }}
 
-- name: Verify nmstate single-pass and two-step results
+- name: Verify nmstate apply results
   hosts: all
   gather_facts: false
   tasks:
@@ -198,7 +187,7 @@
       ansible.builtin.assert:
         that:
           - (nmstate_rc.content | b64decode | trim) == "0"
-        fail_msg: "nmstate.returncode was not 0 after two-step apply"
+        fail_msg: "nmstate.returncode was not 0 after nmstate apply"
 
     - name: Show dummy0 address
       ansible.builtin.command:
@@ -224,7 +213,7 @@
       register: dummy1_addr
       changed_when: false
 
-    - name: Assert dummy interfaces from single-pass and two-step applies
+    - name: Assert dummy interfaces from both nmstate applies
       ansible.builtin.assert:
         that:
           - "'192.168.180.2' in dummy0_addr.stdout"

@@ -27,8 +27,7 @@ fields (and anything else shaped like a BDF) unless the template author
 remembers to quote it.
 
 edpm_safe_from_yaml is a drop-in replacement for `from_yaml` in the nmstate
-render pipeline (edpm_network_config_template,
-edpm_network_config_nmstate_sriov_pf_template, ...) that keeps normal
+render pipeline (edpm_network_config_template, ...) that keeps normal
 int/float/hex/octal resolution for every other value, but always treats a
 colon-containing scalar as a string instead.
 """

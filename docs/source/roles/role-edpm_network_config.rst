@@ -124,59 +124,51 @@ SR-IOV with the nmstate tool
 On the nmstate tool path, SR-IOV uses an optional two-step apply so VF
 creation and per-VF configuration are not mixed in one pass.
 
-**Single pass:** set ``edpm_network_config_template`` only (no SR-IOV PF
-template).
+Set a **single** ``edpm_network_config_template`` that includes PF
+``ethernet.sr-iov`` (``total-vfs`` and optional per-VF ``vfs``), plus bonds,
+bridges, and L3. The role derives phase 1 from that document (PF +
+``total-vfs`` only, no ``vfs`` list; PF IP and ``dispatch`` are kept),
+optionally waits until sysfs ``sriov_numvfs`` matches ``total-vfs``, then
+applies the full template as phase 2. Templates with no SR-IOV section skip
+phase 1 (single pass).
 
-**Two-step SR-IOV:** set ``edpm_network_config_nmstate_sriov_pf_template``
-(phase 1: PF + ``ethernet.sr-iov.total-vfs`` only — create VFs) and
-``edpm_network_config_template`` (phase 2: per-VF ``vfs`` settings, bonds,
-IPs). Phase 1 runs first; the role optionally waits until sysfs
-``sriov_numvfs`` matches ``total-vfs`` before phase 2.
+Do **not** rely on applying ``vfs`` in the same nmstate pass as the first
+VF creation; the derived phase 1 exists for that reason.
 
-Do **not** include the per-VF ``vfs`` list in phase 1; VF creation and
-per-VF configuration cannot be applied reliably in the same pass.
-
-Per-VF settings (``trust``, ``spoof-check``, MAC addresses, rates, VLAN, and
-so on), bonds, bridges, and L3 addressing belong in
-``edpm_network_config_template`` (phase 2), applied after VFs exist. See the
-`nmstate YAML API <https://nmstate.io/devel/yaml_api.html>`_ SR-IOV section.
-
-Use ``sriov:<pf_name>:<vf_id>`` port names or kernel VF netdev names in
-phase 2 if resolution fails; see `Referring interface using SR-IOV PF name
+Use ``sriov:<pf_name>:<vf_id>`` port names or kernel VF netdev names if
+resolution fails; see `Referring interface using SR-IOV PF name
 and VF ID <https://nmstate.io/features/iface_vf_id.html>`_.
 
-When the ``vfs`` list is present in phase 2, nmstate expects configuration
-for every VF up to ``total-vfs``. For OpenStack dataplane NICs,
-``trust: true`` on VFs is commonly required before Neutron SR-IOV agent use.
+When the ``vfs`` list is present, nmstate expects configuration for every
+VF up to ``total-vfs``. For OpenStack dataplane NICs, ``trust: true`` on
+VFs is commonly required before Neutron SR-IOV agent use.
 
-Two-step SR-IOV + bond (copy example files into playbook ``files/``):
+SR-IOV + bond (copy the example into playbook ``files/``):
 
 .. code-block:: YAML
 
-    - name: Configure host network with nmstate (SR-IOV two-step)
+    - name: Configure host network with nmstate (SR-IOV)
       ansible.builtin.include_role:
         name: osp.edpm.edpm_network_config
       vars:
         edpm_network_config_tool: nmstate
         edpm_network_config_update: true
-        edpm_network_config_nmstate_sriov_pf_template: >-
-          {{ lookup('file', playbook_dir + '/files/nmstate_sriov_phase1.yaml') }}
         edpm_network_config_template: >-
           {{ lookup('file', playbook_dir + '/files/nmstate_sriov_phase2.yaml') }}
 
-Phase 1 example (PF, ``total-vfs`` only):
+Derived phase 1 (what the role applies first; PF + ``total-vfs`` only):
 
 .. literalinclude:: ../../../roles/edpm_network_config/examples/nmstate_sriov_phase1.yaml
    :language: yaml
 
-Phase 2 example (per-VF ``vfs`` settings + Linux bond on two VFs):
+Full template (per-VF ``vfs`` settings + Linux bond on two VFs):
 
 .. literalinclude:: ../../../roles/edpm_network_config/examples/nmstate_sriov_phase2.yaml
    :language: yaml
 
-For SR-IOV-only hosts (no bond or phase-2 config), set
-``edpm_network_config_nmstate_sriov_pf_template`` from phase 1 and leave
-``edpm_network_config_template`` empty.
+For SR-IOV-only hosts, put the PF ``total-vfs`` document in
+``edpm_network_config_template``; phase 1 and phase 2 both run from that
+file (phase 1 is the stripped extract).
 
 Minimal SR-IOV (VF count only, default VF parameters):
 
@@ -261,14 +253,14 @@ reboots), the binding is self-healing and does not depend on an
 edpm-ansible run having just happened.
 
 The operator adds the ``dispatch.post-activation`` block directly to the
-PF's entry in ``edpm_network_config_nmstate_sriov_pf_template`` (or
-``edpm_network_config_template``), passing the PF name and the desired VF
-ids (space-separated) via the ``--pf``/``--dpdk-vfs``/``--linux-vfs`` flags
-(``--pf`` required, the VF-id flags each optional):
+PF's entry in ``edpm_network_config_template``, passing the PF name and the
+desired VF ids (space-separated) via the ``--pf``/``--dpdk-vfs``/``--linux-vfs``
+flags (``--pf`` required, the VF-id flags each optional). Phase 1 keeps
+``dispatch`` when deriving the PF-only document:
 
 .. code-block:: yaml
 
-    edpm_network_config_nmstate_sriov_pf_template: |
+    edpm_network_config_template: |
       ---
       interfaces:
         - name: nic3
@@ -276,6 +268,10 @@ ids (space-separated) via the ``--pf``/``--dpdk-vfs``/``--linux-vfs`` flags
           ethernet:
             sr-iov:
               total-vfs: 4
+              vfs:
+                - id: 0
+                  trust: true
+                # ...
           dispatch:
             post-activation: |
               /usr/local/bin/edpm-vf-driver-bind --pf "$1" --dpdk-vfs "0 1" --linux-vfs "2 3"

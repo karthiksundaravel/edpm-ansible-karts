@@ -1,6 +1,6 @@
 ---
 # Wait until sysfs reports the desired VF count for each PF in phase-1 state.
-# Caller sets edpm_nmstate_sriov_phase_state (parsed dict from phase-1 template).
+# Caller sets edpm_nmstate_sriov_phase_state (parsed dict: derived extract).
 
 # Fail before the retries expression (timeout / delay) so a zero delay cannot
 # raise division-by-zero and skip phase 2 via the outer rescue path.
