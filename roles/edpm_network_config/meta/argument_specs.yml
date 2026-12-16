@@ -143,13 +143,13 @@ argument_specs:
       edpm_network_config_driver_bind:
         type: str
         description: >
-          Optional YAML string with an "interfaces" list of {name, pci_address, driver}
-          entries. NIC aliases in name (nic1, nic2, ...) are resolved to real interface
-          names via the derived NIC mapping before write/apply. Before the nmstate apply,
-          each entry's name/pci_address pair is validated against live sysfs (falling back
-          to device_map.yaml when the netdev is no longer present); a mismatch fails the
-          run. Once validated, the given driver is bound at pci_address using driverctl
-          (nmstate tool path only).
+          Optional YAML string with an "interfaces" list of {name, driver} entries.
+          PCI address is resolved from live sysfs or nmstate device_map.yaml. NIC
+          aliases in name (nic1, nic2, ...) are resolved via the derived NIC mapping
+          before write/apply. Once resolved, the given driver is bound at that PCI
+          using driverctl (nmstate tool path only). Requires driverctl on the node
+          (from edpm_bootstrap on non-bootc; must be in the image on bootc). Runs
+          whenever set, including no-op nmstate runs, so drifted drivers are corrected.
         default: ""
       edpm_network_config_vf_driver_bind_script:
         type: str

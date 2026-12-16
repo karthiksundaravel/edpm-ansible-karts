@@ -103,64 +103,97 @@ class TestEdpmDriverBind(unittest.TestCase):
             yaml.safe_dump({"interfaces": interfaces}, fh)
         return path
 
-    # -- validation ---------------------------------------------------
+    # -- validation / resolve -------------------------------------------
 
-    def test_validation_fails_on_sysfs_mismatch(self):
+    def test_resolves_pci_from_sysfs_with_name_and_driver_only(self):
         self._mk_physical_netdev("eno1", "0000:01:00.0")
-        errors = self.mod.validate_interfaces(
-            [{"name": "eno1", "pci_address": "0000:99:00.0", "driver": "vfio-pci"}],
+        resolved, errors = self.mod.prepare_interfaces(
+            [{"name": "eno1", "driver": "vfio-pci"}],
             self.sys_class_net,
             {},
         )
-        self.assertEqual(len(errors), 1)
-        self.assertIn("eno1", errors[0])
-        self.assertIn("sysfs reports", errors[0])
+        self.assertEqual(errors, [])
+        self.assertEqual(resolved[0]["pci_address"], "0000:01:00.0")
 
-    def test_validation_fails_on_device_map_mismatch(self):
-        # "eno1" has already disappeared from sysfs (e.g. unbound already).
-        device_map = {"devices": {"eno1": {"pci": "0000:01:00.0"}}}
-        errors = self.mod.validate_interfaces(
-            [{"name": "eno1", "pci_address": "0000:99:00.0", "driver": "vfio-pci"}],
+    def test_resolves_pci_from_device_map_when_absent_from_sysfs(self):
+        device_map = {"devices": {"eno1": {"pci": "0000:99:00.0"}}}
+        resolved, errors = self.mod.prepare_interfaces(
+            [{"name": "eno1", "driver": "vfio-pci"}],
             self.sys_class_net,
             device_map,
         )
-        self.assertEqual(len(errors), 1)
-        self.assertIn("device_map.yaml records", errors[0])
+        self.assertEqual(errors, [])
+        self.assertEqual(resolved[0]["pci_address"], "0000:99:00.0")
 
     def test_validation_fails_when_absent_from_both(self):
         errors = self.mod.validate_interfaces(
-            [{"name": "eno1", "pci_address": "0000:99:00.0", "driver": "vfio-pci"}],
+            [{"name": "eno1", "driver": "vfio-pci"}],
             self.sys_class_net,
             {},
         )
         self.assertEqual(len(errors), 1)
-        self.assertIn("cannot confirm pci_address", errors[0])
+        self.assertIn("cannot resolve pci_address", errors[0])
 
     def test_validation_fails_for_existing_non_physical_netdev(self):
-        # Bridge/bond/etc.: present in sysfs but no device/ symlink.
         os.makedirs(os.path.join(self.sys_class_net, "br-ex"))
         errors = self.mod.validate_interfaces(
-            [{"name": "br-ex", "pci_address": "0000:8a:00.0", "driver": "vfio-pci"}],
+            [{"name": "br-ex", "driver": "vfio-pci"}],
             self.sys_class_net,
             {},
         )
         self.assertEqual(len(errors), 1)
         self.assertIn("not a physical netdev", errors[0])
 
-    def test_validation_passes_when_device_map_matches(self):
-        device_map = {"devices": {"eno1": {"pci": "0000:99:00.0"}}}
-        errors = self.mod.validate_interfaces(
+    def test_template_pci_address_is_ignored(self):
+        self._mk_physical_netdev("eno1", "0000:01:00.0")
+        resolved, errors = self.mod.prepare_interfaces(
             [{"name": "eno1", "pci_address": "0000:99:00.0", "driver": "vfio-pci"}],
+            self.sys_class_net,
+            {},
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(resolved[0]["pci_address"], "0000:01:00.0")
+
+    def test_validation_reports_missing_schema_keys(self):
+        errors = self.mod.validate_interfaces(
+            [{"name": "eno1"}], self.sys_class_net, {}
+        )
+        self.assertTrue(any("driver" in e for e in errors))
+
+    def test_validation_rejects_conflicting_drivers_for_same_pci(self):
+        device_map = {
+            "devices": {
+                "eno1": {"pci": "0000:01:00.0"},
+                "eno1b": {"pci": "0000:01:00.0"},
+            }
+        }
+        errors = self.mod.validate_interfaces(
+            [
+                {"name": "eno1", "driver": "vfio-pci"},
+                {"name": "eno1b", "driver": "ice"},
+            ],
+            self.sys_class_net,
+            device_map,
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("conflicting drivers", errors[0])
+
+    def test_validation_allows_duplicate_pci_with_same_driver(self):
+        device_map = {
+            "devices": {
+                "eno1": {"pci": "0000:01:00.0"},
+                "eno1b": {"pci": "0000:01:00.0"},
+            }
+        }
+        errors = self.mod.validate_interfaces(
+            [
+                {"name": "eno1", "driver": "vfio-pci"},
+                {"name": "eno1b", "driver": "vfio-pci"},
+            ],
             self.sys_class_net,
             device_map,
         )
         self.assertEqual(errors, [])
-
-    def test_validation_reports_missing_schema_keys(self):
-        errors = self.mod.validate_interfaces(
-            [{"name": "eno1", "driver": "vfio-pci"}], self.sys_class_net, {}
-        )
-        self.assertTrue(any("pci_address" in e for e in errors))
 
     # -- binding --------------------------------------------------------
 
@@ -183,10 +216,10 @@ class TestEdpmDriverBind(unittest.TestCase):
 
     # -- CLI end-to-end ---------------------------------------------------
 
-    def test_cli_end_to_end_success(self):
+    def test_cli_end_to_end_success_name_and_driver_only(self):
         self._set_pci_driver("0000:8a:00.0", "ice")
         template = self._write_template(
-            [{"name": "eno12399np0", "pci_address": "0000:8a:00.0", "driver": "vfio-pci"}]
+            [{"name": "eno12399np0", "driver": "vfio-pci"}]
         )
         map_path = self._write_device_map(
             {"eno12399np0": {"pci": "0000:8a:00.0"}}
@@ -204,62 +237,9 @@ class TestEdpmDriverBind(unittest.TestCase):
             self.mod._driver_for_pci(self.pci_devices, "0000:8a:00.0"), "vfio-pci"
         )
 
-    def test_cli_end_to_end_pci_address_looking_like_sexagesimal_number(self):
-        # A PCI address like "0000:19:00.1" is all-digit colon-separated groups
-        # plus a decimal fraction, which plain yaml.safe_load would silently
-        # misparse as the float 1140.1 (YAML 1.1's legacy base-60 grammar).
-        # Written unquoted here on purpose to prove the loader itself no
-        # longer needs the caller to quote it.
-        self._set_pci_driver("0000:19:00.1", "i40e")
-        template_path = os.path.join(self.tmp, "driver_bind.yaml")
-        with open(template_path, "w", encoding="utf-8") as fh:
-            fh.write(
-                "---\n"
-                "interfaces:\n"
-                "  - name: nic2\n"
-                "    pci_address: 0000:19:00.1\n"
-                "    driver: vfio-pci\n"
-            )
-        map_path = self._write_device_map({"nic2": {"pci": "0000:19:00.1"}})
-
-        result = subprocess.run(
-            [sys.executable, SCRIPT_PATH, "-f", template_path, "-m", map_path],
-            env=dict(os.environ),
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("edpm_driver_bind_changed=yes", result.stdout)
-        self.assertEqual(
-            self.mod._driver_for_pci(self.pci_devices, "0000:19:00.1"), "vfio-pci"
-        )
-
-    def test_load_yaml_keeps_sexagesimal_looking_pci_address_as_string(self):
-        template_path = os.path.join(self.tmp, "raw.yaml")
-        with open(template_path, "w", encoding="utf-8") as fh:
-            fh.write("interfaces:\n  - pci_address: 0000:19:00.1\n")
-        state = self.mod._load_yaml(template_path)
-        self.assertEqual(
-            state["interfaces"][0]["pci_address"], "0000:19:00.1"
-        )
-
-    def test_load_yaml_still_resolves_normal_ints(self):
-        template_path = os.path.join(self.tmp, "raw.yaml")
-        with open(template_path, "w", encoding="utf-8") as fh:
-            fh.write("total_vfs: 4\n")
-        state = self.mod._load_yaml(template_path)
-        self.assertEqual(state["total_vfs"], 4)
-
-    def test_normalize_interfaces_stringifies_non_string_fields(self):
-        normalized = self.mod._normalize_interfaces(
-            [{"name": "nic2", "pci_address": 1140.1, "driver": "vfio-pci"}]
-        )
-        self.assertEqual(normalized[0]["pci_address"], "1140.1")
-
     def test_cli_end_to_end_validation_failure(self):
-        self._mk_physical_netdev("eno12399np0", "0000:01:00.0")
         template = self._write_template(
-            [{"name": "eno12399np0", "pci_address": "0000:8a:00.0", "driver": "vfio-pci"}]
+            [{"name": "eno12399np0", "driver": "vfio-pci"}]
         )
 
         result = subprocess.run(
@@ -270,6 +250,34 @@ class TestEdpmDriverBind(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("validation failed", result.stderr)
+
+    def test_cli_rejects_template_without_interfaces_key(self):
+        path = os.path.join(self.tmp, "driver_bind_no_interfaces.yaml")
+        with open(path, "w", encoding="utf-8") as fh:
+            yaml.safe_dump({"not_interfaces": []}, fh)
+
+        result = subprocess.run(
+            [sys.executable, SCRIPT_PATH, "-f", path],
+            env=dict(os.environ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must include an 'interfaces' list", result.stderr)
+
+    def test_cli_empty_interfaces_list_is_noop(self):
+        path = os.path.join(self.tmp, "driver_bind_empty.yaml")
+        with open(path, "w", encoding="utf-8") as fh:
+            yaml.safe_dump({"interfaces": []}, fh)
+
+        result = subprocess.run(
+            [sys.executable, SCRIPT_PATH, "-f", path],
+            env=dict(os.environ),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("edpm_driver_bind_changed=no", result.stdout)
 
 
 if __name__ == "__main__":

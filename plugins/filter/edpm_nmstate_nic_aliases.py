@@ -78,7 +78,7 @@ def _is_nic_name_key(key: str) -> bool:
 
 # Keys whose values are PCI addresses / DPDK devargs and must stay strings.
 # These are BDF-shaped ("0000:19:00.1"), always a single scalar (nmstate's
-# dpdk.devargs is one BDF per port; our own driver_bind pci_address is one
+# dpdk.devargs is one BDF per port; resolved driver_bind pci_address is one
 # per interface entry - never a list), and, if ever loaded by a YAML parser
 # that still applies the legacy base-60 int/float grammar (colon-separated,
 # all-digit groups), would silently become a number (see edpm_safe_yaml.py,

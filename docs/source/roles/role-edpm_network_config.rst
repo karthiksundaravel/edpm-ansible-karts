@@ -206,10 +206,15 @@ a kernel driver at a PCI address **before** the main nmstate apply (for
 example hand a NIC to ``vfio-pci`` for DPDK, or return it to its native
 driver).
 
-Each entry is ``{name, pci_address, driver}``. ``name`` may be a real
-interface name or an EDPM NIC alias (``nic1``, ``nic2``, ...); aliases are
-resolved from the derived NIC mapping before ``.driver_bind_in.yaml`` is
-written.
+Requires ``driverctl`` on the node. Non-bootc hosts get it from
+``edpm_bootstrap`` (``edpm_bootstrap_packages_bootstrap``). Bootc hosts skip
+package installation, so the bootc image must already include ``driverctl``;
+the role preflights for the binary before binding.
+
+Each entry is ``{name, driver}``. ``name`` may be a real interface name or
+an EDPM NIC alias (``nic1``, ``nic2``, ...); aliases are resolved from the
+derived NIC mapping before the bind input is written. The PCI address is
+resolved automatically from sysfs or the device map.
 
 .. code-block:: yaml
 
@@ -217,25 +222,25 @@ written.
       ---
       interfaces:
         - name: nic2
-          pci_address: "0000:8a:00.0"
           driver: vfio-pci
 
-For every entry, the role confirms that ``name`` identifies ``pci_address``:
+For every entry, the role resolves PCI for ``name`` then binds ``driver``:
 
 * If ``name`` is a physical netdev in sysfs (has a ``device`` symlink),
-  its live PCI address must match ``pci_address``. A mismatch fails the run.
-* If ``name`` is not a physical netdev (absent, or a virtual interface such
-  as a bridge), the role falls back to
-  ``edpm_network_config_nmstate_device_map_file``. A recorded PCI for
-  ``name`` must match ``pci_address``; a mismatch fails the run.
-* If neither a live physical netdev nor a device-map PCI entry can confirm
-  ``name``, the run fails (the declared ``pci_address`` is not trusted).
+  use its live PCI address.
+* Otherwise fall back to
+  ``edpm_network_config_nmstate_device_map_file`` for a recorded PCI.
+* If neither sysfs nor the device map can resolve ``name``, the run fails.
 
-All entries are validated before any bind runs, so one bad entry cannot
-leave earlier entries half-applied. Each validated entry is applied with
-``driverctl set-override <pci_address> <driver>`` (idempotent if that PCI
-address is already on the requested driver). See ``edpm_driver_bind.py`` and
-``driver_bind.yml``.
+All entries are validated before any bind runs, so a validation failure does
+not leave earlier entries half-applied. Binding itself is not atomic: if a
+later ``driverctl set-override`` fails, earlier successful binds remain in
+place. Unlike the nmstate apply (which is gated by
+``edpm_network_config_update`` / ``nmstate.returncode``), driver bind runs
+whenever ``edpm_network_config_driver_bind`` is set — including no-op runs —
+so a drifted PCI driver is corrected even when network state is left
+unchanged. Entries already on the requested driver are skipped. See
+``edpm_driver_bind.py`` and ``driver_bind.yml``.
 
 SR-IOV VF driver binding for NIC Partitioning (dispatcher script)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

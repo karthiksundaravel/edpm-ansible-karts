@@ -3,14 +3,14 @@
 # Licensed under the Apache License, Version 2.0
 #
 # Validate and apply edpm_network_config_driver_bind entries: for each
-# {name, pci_address, driver} tuple, confirm that "name" really identifies
-# "pci_address" (live physical netdev in sysfs first, else persisted
-# nmstate device_map.yaml). If neither source can confirm the pair, fail —
-# do not trust the declared pci_address alone. Then bind "driver" at
-# "pci_address" via driverctl.
+# {name, driver} mapping, resolve the PCI address from a live physical
+# netdev in sysfs (or the persisted nmstate device_map.yaml when the
+# netdev is gone), then bind "driver" at that PCI address via driverctl.
 #
-# Validation runs for every entry before any binding happens, so a single
-# bad entry does not leave earlier entries half-applied.
+# Entries are name + driver only; PCI is never taken from the template.
+#
+# Validation/resolution runs for every entry before any binding happens,
+# so a single bad entry does not leave earlier entries half-applied.
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import argparse
 import os
 import subprocess
 import sys
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 try:
     import yaml
@@ -32,50 +32,6 @@ PCI_DEVICES = os.environ.get("EDPM_TEST_PCI_DEVICES", "/sys/bus/pci/devices")
 DRIVERCTL_BIN = os.environ.get("EDPM_TEST_DRIVERCTL_BIN", "driverctl")
 CHANGED_MARKER = "edpm_driver_bind_changed="
 
-# String fields that must never come out of YAML loading as anything other
-# than str (see _NoSexagesimalLoader below for why this can otherwise happen).
-_STRING_FIELDS = ("name", "pci_address", "driver")
-
-
-def _string_or_original(base_constructor):
-    """Wrap a PyYAML scalar constructor so that colon-containing values fall
-    back to a plain string instead of being resolved as int/float.
-
-    YAML 1.1 (which PyYAML implements) auto-converts unquoted scalars like
-    "0000:19:00.1" into numbers via a legacy base-60 ("H:MM:SS") notation:
-    all-digit groups joined by colons, optionally with a decimal fraction,
-    resolve to tag:yaml.org,2002:int or :float. A PCI address such as
-    "0000:19:00.1" matches that pattern exactly and silently becomes the
-    float 1140.1. Neither the int nor the float grammar ever matches a
-    colon-containing scalar any other way, so if the raw text contains ':'
-    here, it can only be that legacy notation kicking in - return the
-    original string instead of trusting the resolved numeric tag.
-    """
-
-    def _construct(loader, node):
-        raw = loader.construct_scalar(node)
-        if ":" in raw:
-            return raw
-        return base_constructor(loader, node)
-
-    return _construct
-
-
-class _NoSexagesimalLoader(yaml.SafeLoader):
-    """SafeLoader that never turns a colon-containing scalar (e.g. a PCI
-    address like "0000:19:00.1") into a number. See _string_or_original.
-    """
-
-
-_NoSexagesimalLoader.add_constructor(
-    "tag:yaml.org,2002:int",
-    _string_or_original(yaml.SafeLoader.construct_yaml_int),
-)
-_NoSexagesimalLoader.add_constructor(
-    "tag:yaml.org,2002:float",
-    _string_or_original(yaml.SafeLoader.construct_yaml_float),
-)
-
 
 def _device_dir(sys_class_net: str, name: str) -> str:
     return os.path.join(sys_class_net, name, "device")
@@ -83,6 +39,10 @@ def _device_dir(sys_class_net: str, name: str) -> str:
 
 def _is_physical_netdev(sys_class_net: str, name: str) -> bool:
     return os.path.isdir(_device_dir(sys_class_net, name))
+
+
+def _netdev_exists(sys_class_net: str, name: str) -> bool:
+    return os.path.isdir(os.path.join(sys_class_net, name))
 
 
 def _pci_address(sys_class_net: str, name: str) -> Optional[str]:
@@ -104,31 +64,18 @@ def _load_yaml(path: str) -> dict:
     if not path:
         return {}
     with open(path, encoding="utf-8") as fh:
-        data = yaml.load(fh, Loader=_NoSexagesimalLoader)  # noqa: S506
+        data = yaml.safe_load(fh)
     return data if isinstance(data, dict) else {}
 
 
-def _normalize_interfaces(interfaces: list) -> list:
-    """Force name/pci_address/driver to str(), in case some other unforeseen
-    path (not just plain-unquoted PCI addresses, which _NoSexagesimalLoader
-    already handles) hands us a non-string, e.g. an int/float/bool from a
-    YAML anchor or a caller that builds this file programmatically. Belt and
-    suspenders: fail validation with a clear message rather than crashing
-    with a TypeError deep inside os.path.join().
-    """
-    normalized = []
-    for entry in interfaces:
-        if isinstance(entry, dict):
-            entry = {
-                key: (
-                    str(value)
-                    if key in _STRING_FIELDS and value is not None
-                    else value
-                )
-                for key, value in entry.items()
-            }
-        normalized.append(entry)
-    return normalized
+def _device_map_pci(device_map: dict, name: str) -> Optional[str]:
+    devices = device_map.get("devices") or {}
+    mapped = devices.get(name)
+    if isinstance(mapped, dict):
+        pci = mapped.get("pci")
+        if pci:
+            return str(pci)
+    return None
 
 
 def _validate_schema(interfaces: list) -> List[str]:
@@ -137,52 +84,102 @@ def _validate_schema(interfaces: list) -> List[str]:
         if not isinstance(entry, dict):
             errors.append(f"interfaces[{idx}] is not a mapping")
             continue
-        for key in ("name", "pci_address", "driver"):
+        for key in ("name", "driver"):
             if not entry.get(key):
                 errors.append(f"interfaces[{idx}] is missing required key '{key}'")
     return errors
 
 
-def _validate_entry(entry: dict, sys_class_net: str, device_map: dict) -> Optional[str]:
+def _validate_unique_pci_drivers(interfaces: list) -> List[str]:
+    """Reject the same resolved pci_address with different drivers."""
+    errors: List[str] = []
+    seen: dict = {}
+    for entry in interfaces:
+        if not isinstance(entry, dict):
+            continue
+        pci_address = entry.get("pci_address")
+        driver = entry.get("driver")
+        if not pci_address or not driver:
+            continue
+        prior = seen.get(pci_address)
+        if prior is None:
+            seen[pci_address] = driver
+        elif prior != driver:
+            errors.append(
+                f"pci_address {pci_address} resolved with conflicting drivers "
+                f"'{prior}' and '{driver}'"
+            )
+    return errors
+
+
+def _resolve_pci(
+    entry: dict, sys_class_net: str, device_map: dict
+) -> Tuple[Optional[str], Optional[str]]:
+    """Resolve PCI for name from sysfs or device_map.
+
+    Returns (pci_address, error). Template pci_address is ignored.
+    """
     name = entry["name"]
-    pci_address = entry["pci_address"]
 
     if _is_physical_netdev(sys_class_net, name):
         live_pci = _pci_address(sys_class_net, name)
-        if live_pci and live_pci != pci_address:
-            return (
-                f"{name}: sysfs reports PCI address {live_pci}, but pci_address "
-                f"{pci_address} was declared"
+        if not live_pci:
+            return None, (
+                f"{name}: physical netdev in sysfs but PCI address could not "
+                f"be read"
             )
-        return None
+        return live_pci, None
 
-    devices = device_map.get("devices") or {}
-    mapped = devices.get(name)
-    if isinstance(mapped, dict) and mapped.get("pci"):
-        if mapped["pci"] != pci_address:
-            return (
-                f"{name}: not present in sysfs, but device_map.yaml records PCI address "
-                f"{mapped['pci']}, which does not match declared pci_address {pci_address}"
-            )
-        return None
-
-    # Not a physical netdev and no device_map PCI for this name: do not trust
-    # the declared address (typo / bridge name / empty map could rebind the wrong NIC).
-    return (
-        f"{name}: not a physical netdev in sysfs and no matching PCI entry in "
-        f"device_map.yaml; cannot confirm pci_address {pci_address}"
+    mapped_pci = _device_map_pci(device_map, name)
+    if mapped_pci:
+        return mapped_pci, None
+    if _netdev_exists(sys_class_net, name):
+        return None, (
+            f"{name}: not a physical netdev in sysfs and no matching PCI "
+            f"entry in device_map.yaml; cannot resolve pci_address"
+        )
+    return None, (
+        f"{name}: not present in sysfs and no matching PCI entry in "
+        f"device_map.yaml; cannot resolve pci_address"
     )
 
 
-def validate_interfaces(interfaces: list, sys_class_net: str, device_map: dict) -> List[str]:
+def prepare_interfaces(
+    interfaces: list, sys_class_net: str, device_map: dict
+) -> Tuple[List[dict], List[str]]:
+    """Validate schema, resolve PCI for each entry, check driver conflicts.
+
+    Returns (resolved_entries, errors). resolved_entries always have
+    pci_address set when errors is empty.
+    """
     errors = _validate_schema(interfaces)
     if errors:
-        return errors
+        return [], errors
 
+    resolved: List[dict] = []
     for entry in interfaces:
-        error = _validate_entry(entry, sys_class_net, device_map)
+        pci_address, error = _resolve_pci(entry, sys_class_net, device_map)
         if error:
             errors.append(error)
+            continue
+        prepared = dict(entry)
+        prepared["pci_address"] = pci_address
+        resolved.append(prepared)
+
+    if errors:
+        return [], errors
+
+    errors.extend(_validate_unique_pci_drivers(resolved))
+    if errors:
+        return [], errors
+    return resolved, []
+
+
+def validate_interfaces(
+    interfaces: list, sys_class_net: str, device_map: dict
+) -> List[str]:
+    """Return validation errors (empty list means entries are bindable)."""
+    _, errors = prepare_interfaces(interfaces, sys_class_net, device_map)
     return errors
 
 
@@ -214,10 +211,21 @@ def main() -> int:
     args = parser.parse_args()
 
     state = _load_yaml(args.template)
-    interfaces = _normalize_interfaces(state.get("interfaces") or [])
+    if "interfaces" not in state or state.get("interfaces") is None:
+        raise SystemExit(
+            "edpm_network_config_driver_bind validation failed:\n"
+            "  - template must include an 'interfaces' list "
+            "(use an empty list for an explicit no-op)"
+        )
+    interfaces = state["interfaces"]
+    if not isinstance(interfaces, list):
+        raise SystemExit(
+            "edpm_network_config_driver_bind validation failed:\n"
+            "  - 'interfaces' must be a list"
+        )
     device_map = _load_yaml(args.map) if args.map and os.path.isfile(args.map) else {}
 
-    errors = validate_interfaces(interfaces, SYS_CLASS_NET, device_map)
+    resolved, errors = prepare_interfaces(interfaces, SYS_CLASS_NET, device_map)
     if errors:
         lines = "\n".join(f"  - {error}" for error in errors)
         raise SystemExit(
@@ -225,7 +233,7 @@ def main() -> int:
         )
 
     changed = False
-    for entry in interfaces:
+    for entry in resolved:
         pci_address = entry["pci_address"]
         driver = entry["driver"]
         try:

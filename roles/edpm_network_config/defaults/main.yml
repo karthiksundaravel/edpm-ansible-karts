@@ -98,10 +98,11 @@ edpm_network_config_nmstate_sriov_vf_wait_timeout: 60
 edpm_network_config_nmstate_sriov_vf_wait_delay: 2
 # Sysfs class/net root used by the VF wait (override in molecule / tests only).
 edpm_network_config_nmstate_sriov_sysfs_class_net: /sys/class/net
-# Optional: bind a kernel driver at a specific PCI address before the nmstate
-# apply (e.g. for DPDK/SR-IOV passthrough). YAML string with an "interfaces"
-# list of {name, pci_address, driver} (nmstate tool path only). See
-# roles/edpm_network_config/files/edpm_driver_bind.py for validation rules.
+# Optional: bind a kernel driver for named NICs before the nmstate apply
+# (e.g. hand a NIC to vfio-pci for DPDK). YAML string with an "interfaces"
+# list of {name, driver}; PCI is resolved from sysfs or device_map.yaml
+# (nmstate tool path only).
+# See roles/edpm_network_config/files/edpm_driver_bind.py for validation rules.
 edpm_network_config_driver_bind: ""
 # Path where the edpm-vf-driver-bind helper script is installed (nmstate tool
 # path only). Used for SR-IOV VF driver binding in NIC Partitioning setups: a
